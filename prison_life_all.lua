@@ -24,14 +24,20 @@ do
 
     local LAYOUT = { -- section name = { tab, side }
         ["Fling"] = { "Movement", "Left" }, ["Vehicle Fly"] = { "Movement", "Right" },
-        ["Spinbot"] = { "Movement", "Right" }, ["Savepoints"] = { "Teleport", "Left" },
-        ["Teleport"] = { "Teleport", "Right" }, ["Gun Mods"] = { "Guns", "Left" },
+        ["Spinbot"] = { "Movement", "Right" }, 
+        ["Teleport"] = { "Teleport", "Left" }, ["Gun Mods"] = { "Guns", "Left" },
         ["Anti Riot Shield"] = { "Guns", "Right" },
+        ["Auto Arrest"] = { "Arrest", "Left" }, ["Rage"] = { "Arrest", "Right" },
+        ["Gun Teleport"] = { "Teleport", "Right" },
+        ["Return After Death"] = { "Movement", "Left" },
     }
 
     local function unload()
         _G.PrisonLifeFling = nil -- ends the fling loop
         if _G.PrisonLifeSedan then pcall(_G.PrisonLifeSedan.shutdown) end
+        if _G.PrisonLifeExtras then pcall(_G.PrisonLifeExtras.restore) end
+        _G.PrisonLifeReturn = nil
+        _G.PrisonLifeFlip = nil
         for _, name in ipairs({ "PrisonLifeWaypoints", "PrisonLifeExtras" }) do
             local state = _G[name]
             if state then
@@ -40,6 +46,7 @@ do
                 _G[name] = nil
             end
         end
+        _G.PrisonLifeArrest = nil
         Library:Unload()
     end
 
@@ -75,6 +82,12 @@ do
             addNumberInput(box, id)
         end
         function methods:Button(label, callback) box:AddButton(label, callback) end
+        function methods:Dropdown(id, label, values)
+            box:AddDropdown(id, { Text = label, Values = values, Default = 1 })
+        end
+        function methods:MultiDropdown(id, label, values, default)
+            box:AddDropdown(id, { Text = label, Values = values, Default = default, Multi = true })
+        end
         function methods:Text(label) box:AddLabel(label, true) end
         function methods:Keybind(id, key, title)
             title = title or name
@@ -93,11 +106,21 @@ do
             if not element or element.Type == "KeyPicker" then return nil end
             return element.Value
         end,
+        SetValue = function(id, value)
+            if Library.Toggles[id] then Library.Toggles[id]:SetValue(value) end
+        end,
+        SetList = function(id, values, fallback)
+            local dropdown = Library.Options[id]
+            if not dropdown then return end
+            dropdown:SetValues(values) -- clears the selection if that name is gone
+            if dropdown.Value == nil then dropdown:SetValue(fallback) end
+        end,
+        IsOpen = function() return Library.Toggled == true end,
         AddTab = function(title, build)
             local window = Library:CreateWindow({ Title = title, Center = true, AutoShow = true,
                 Size = { 560, 520 }, ToggleKey = "Insert" })
             local tabs = {}
-            for _, name in ipairs({ "Movement", "Teleport", "Guns", "Settings" }) do
+            for _, name in ipairs({ "Movement", "Teleport", "Guns", "Arrest", "Settings" }) do
                 tabs[name] = window:AddTab(name)
             end
             keybindBox = tabs.Settings:AddRightGroupbox("Keybinds")
@@ -115,6 +138,19 @@ do
             Library.ThemeManager:SetLibrary(Library)
             Library.ThemeManager:SetFolder("PrisonLife")
             Library.ThemeManager:ApplyToTab(tabs.Settings)
+
+            local configs = Library.SaveManager
+            configs:SetLibrary(Library)
+            configs:IgnoreThemeSettings()
+            -- Number boxes mirror their sliders. Auto arrest never turns itself on from a config.
+            local ignored = { "cuffs_on", "cuffs_target", "rage_on", "SaveManager_ConfigName", "SaveManager_ConfigList" }
+            for id in pairs(Library.Options) do
+                if string.sub(id, -6) == "_input" then ignored[#ignored + 1] = id end
+            end
+            configs:SetIgnoreIndexes(ignored)
+            configs:SetFolder("PrisonLife/configs")
+            configs:BuildConfigSection(tabs.Settings)
+            configs:LoadAutoloadConfig()
         end,
     }
 end
@@ -137,6 +173,7 @@ _G.PrisonLifeFling = run -- a newer execution replaces this and stops the old lo
 
 local requested = false
 local flipRequested = false
+_G.PrisonLifeFlip = function() flipRequested = true end
 local keybind = nil -- widget returned by sec:Keybind
 local warned = false
 
@@ -280,7 +317,7 @@ sections[#sections + 1] = function(tab)
     sec:Toggle("fling_camera", "Aim with camera", false)
     sec:Button("Fling now", function() requested = true end)
 
-    sec:Button("Flip upright", function() flipRequested = true end)
+
 end
 
 task.spawn(function()
@@ -305,17 +342,28 @@ notify("Loaded. Insert = menu. Keys are in Settings.", "Fling", 4)
 end
 
 do
--- Savepoints and teleport
+-- Teleports
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
 -- Fixed world positions supplied by the script owner.
 local WAYPOINTS = {
-    { id = "prison", position = Vector3.new(888.238, 99.990, 2365.744), title = "Prison", color = Color3.fromRGB(80, 170, 255) },
-    { id = "yard", position = Vector3.new(778.967, 98.000, 2477.802), title = "Yard", color = Color3.fromRGB(90, 230, 120) },
-    { id = "criminal_base", position = Vector3.new(-935.731, 94.129, 2057.857), title = "Criminal Base", color = Color3.fromRGB(255, 80, 80) },
-    { id = "armory", position = Vector3.new(829.679, 99.977, 2246.694), title = "Armory", color = Color3.fromRGB(255, 200, 60) },
+    { id = "prison", position = Vector3.new(888.238, 99.990, 2365.744), title = "Prison" },
+    { id = "yard", position = Vector3.new(778.967, 98.000, 2477.802), title = "Yard" },
+    { id = "criminal_base", position = Vector3.new(-935.731, 94.129, 2057.857), title = "Criminal Base" },
+    { id = "armory", position = Vector3.new(829.679, 99.977, 2246.694), title = "Armory" },
+    { id = "cafeteria", position = Vector3.new(901.37, 99.99, 2299.91), title = "Cafeteria" },
+    { id = "guard_station", position = Vector3.new(829.99, 99.99, 2295.10), title = "Guard Station" },
+    { id = "cells", position = Vector3.new(920.01, 99.99, 2442.30), title = "Prison Cells" },
+    { id = "roof", position = Vector3.new(932.23, 118.99, 2365.07), title = "Roof" },
+    { id = "g_rem_crim", position = Vector3.new(-938.22, 94.31, 2039.17), title = "Remington (Criminal)", gun = true },
+    { id = "g_ak47", position = Vector3.new(-931.39, 94.37, 2039.39), title = "AK-47", gun = true },
+    { id = "g_m700_crim", position = Vector3.new(-919.96, 95.01, 2036), title = "M700 (Criminal)", gun = true },
+    { id = "g_fal", position = Vector3.new(-902.34, 94.35, 2047.93), title = "FAL", gun = true },
+    { id = "g_mp5", position = Vector3.new(813.16, 100.88, 2229), title = "MP5", gun = true },
+    { id = "g_rem_cop", position = Vector3.new(820.64, 100.88, 2228.95), title = "Remington (Cop)", gun = true },
+    { id = "g_m700_cop", position = Vector3.new(836.09, 100.74, 2229.32), title = "M700 (Cop)", gun = true },
+    { id = "g_m4a1", position = Vector3.new(847.71, 100.74, 2229.33), title = "M4A1", gun = true },
 }
 
 local previous = _G.PrisonLifeWaypoints
@@ -323,24 +371,9 @@ if previous then
     if previous.connection then pcall(function() previous.connection:Disconnect() end) end
     for _, drawing in ipairs(previous.drawings) do pcall(function() drawing:Remove() end) end
 end
-local run = { drawings = {} }
-_G.PrisonLifeWaypoints = run
-
 local function rootPart()
     local character = LocalPlayer and LocalPlayer.Character
     return character and character:FindFirstChild("HumanoidRootPart")
-end
-
-for _, waypoint in ipairs(WAYPOINTS) do
-    local dot = Drawing.new("Circle")
-    dot.Radius, dot.NumSides, dot.Thickness = 5, 16, 2
-    dot.Color, dot.Visible = waypoint.color, false
-    local label = Drawing.new("Text")
-    label.Center, label.Outline = true, true
-    label.Color, label.Visible = waypoint.color, false
-    waypoint.dot, waypoint.label = dot, label
-    run.drawings[#run.drawings + 1] = dot
-    run.drawings[#run.drawings + 1] = label
 end
 
 local function teleport(waypoint)
@@ -360,41 +393,15 @@ local function teleport(waypoint)
 end
 
 sections[#sections + 1] = function(tab)
-    local show = tab:Section("Savepoints", "Left")
-    show:Toggle("wp_show", "Show savepoints", true)
     local travel = tab:Section("Teleport", "Left")
+    local gunTravel = tab:Section("Gun Teleport", "Right")
     for _, waypoint in ipairs(WAYPOINTS) do
-        show:Toggle("wp_" .. waypoint.id, waypoint.title, true)
-        travel:Button("Teleport: " .. waypoint.title, function()
+        local buttons = waypoint.gun and gunTravel or travel
+        buttons:Button("Teleport: " .. waypoint.title, function()
             task.spawn(function() teleport(waypoint) end)
         end)
     end
 end
-
-run.connection = RunService.RenderStepped:Connect(function()
-    if _G.PrisonLifeWaypoints ~= run then return end
-    local root = rootPart()
-    for _, waypoint in ipairs(WAYPOINTS) do
-        local visible = false
-        if waypoint.position and UI.GetValue("wp_show") ~= false and UI.GetValue("wp_" .. waypoint.id) ~= false then
-            local screen, onScreen = WorldToScreen(waypoint.position)
-            if onScreen then
-                visible = true
-                waypoint.dot.Position = screen
-                local text = waypoint.title
-                if root then
-                    text = text .. string.format(" [%.0f studs]", (root.Position - waypoint.position).Magnitude)
-                end
-                waypoint.label.Text = text
-                waypoint.label.Position = Vector2.new(screen.X, screen.Y - 24)
-            end
-        end
-        waypoint.dot.Visible = visible
-        waypoint.label.Visible = visible
-    end
-end)
-
-notify("Savepoints are in the menu.", "Waypoints", 4)
 end
 
 -- Gun mods and spinbot
@@ -402,10 +409,6 @@ do
     local Players = game:GetService("Players")
     local RunService = game:GetService("RunService")
     local LocalPlayer = Players.LocalPlayer
-
-    -- Stat names come from public Prison Life scripts for older builds: candidates, not verified.
-    -- Only values that exist as numbers in the running game are changed.
-    local GUN_KEYS = { "CurrentAmmo", "MaxAmmo", "StoredAmmo", "FireRate" }
 
     -- Gun names supplied by the script owner. Compared ignoring case.
     local GUNS = {}
@@ -435,72 +438,89 @@ do
         return character, root, humanoid
     end
 
-    local function wantedStats()
-        local wanted = {}
-        if setting("gun_ammo", false) then
-            local amount = setting("gun_amount", 9999)
-            wanted.CurrentAmmo, wanted.MaxAmmo, wanted.StoredAmmo = amount, amount, amount
-        end
-        if setting("gun_rate", false) then wanted.FireRate = setting("gun_delay", 30) / 1000 end
-        return wanted
-    end
+    -- Attribute names (FireRate, ReloadTime, AutoFire, MaxAmmo, CurrentAmmo) come from the
+    -- "Check It v2" script supplied by the owner.
+    local originals = {} -- [tool name .. attribute] = value before this script changed it
+    local reported = nil
 
-    -- Listed guns you carry, in your hands or in the Backpack.
-    local function carriedGuns(character)
-        local guns, names = {}, {}
-        for _, container in ipairs({ character, LocalPlayer:FindFirstChild("Backpack") }) do
+    local function carriedTools(character)
+        local tools = {}
+        local function collect(container)
+            if not container then return end
             for _, item in ipairs(container:GetChildren()) do
-                if item.ClassName == "Tool" and GUNS[string.lower(item.Name)] then
-                    guns[#guns + 1] = item
-                    names[#names + 1] = item.Name
-                end
+                if item.ClassName == "Tool" then tools[#tools + 1] = item end
             end
         end
-        table.sort(names)
-        return guns, table.concat(names, ", ")
+        collect(character)
+        collect(LocalPlayer:FindFirstChild("Backpack"))
+        return tools
     end
 
-    local cache, scannedFor, lastApply, reported = nil, nil, 0, nil
-    local rescan = false
+    -- value == nil means the feature is off: put back what was there before.
+    local function override(tool, attribute, value)
+        local key = tool.Name .. "." .. attribute
+        local current = tool:GetAttribute(attribute)
+        if value == nil then
+            value = originals[key]
+        elseif originals[key] == nil and current ~= value then
+            originals[key] = current
+        end
+        if value ~= nil and current ~= value then tool:SetAttribute(attribute, value) end
+    end
+
+    local gunsWereActive = false
+
+    -- Used by unload: put back every gun value this script changed.
+    run.restore = function()
+        local character = LocalPlayer.Character
+        if not character then return end
+        for _, tool in ipairs(carriedTools(character)) do
+            for _, attribute in ipairs({ "FireRate", "ReloadTime", "AutoFire" }) do
+                local original = originals[tool.Name .. "." .. attribute]
+                if original ~= nil then pcall(function() tool:SetAttribute(attribute, original) end) end
+            end
+        end
+    end
 
     local function applyGunMods(character)
-        local wanted = wantedStats()
-        if not next(wanted) then return end
-        local guns, names = carriedGuns(character)
-        if #guns == 0 then return end
-
-        local fromAttributes = 0
-        for _, gun in ipairs(guns) do
-            for key, value in pairs(wanted) do
-                local ok, current = pcall(function() return gun:GetAttribute(key) end)
-                if ok and type(current) == "number" then
-                    fromAttributes = fromAttributes + 1 -- found; write only when it differs
-                    if current ~= value then pcall(function() gun:SetAttribute(key, value) end) end
+        local active = setting("gun_rate", false) or setting("gun_reload", false)
+            or setting("gun_shotgun", false) or setting("gun_m9", false) or setting("gun_ammo", false)
+        if not active and not gunsWereActive then return end
+        gunsWereActive = active
+        local names = {}
+        for _, tool in ipairs(carriedTools(character)) do
+            local ok, err = pcall(function()
+                if tool:GetAttribute("FireRate") ~= nil then
+                    override(tool, "FireRate", setting("gun_rate", false) and setting("gun_delay", 100) / 1000 or nil)
+                    names[#names + 1] = tool.Name
                 end
-            end
+                if tool:GetAttribute("ReloadTime") ~= nil then
+                    override(tool, "ReloadTime", setting("gun_reload", false) and setting("gun_reloadms", 10) / 1000 or nil)
+                end
+                if tool.Name == "Remington 870" then
+                    override(tool, "AutoFire", setting("gun_shotgun", false) or nil)
+                elseif tool.Name == "M9" then
+                    override(tool, "AutoFire", setting("gun_m9", false) or nil)
+                end
+                if setting("gun_ammo", false) and GUNS[string.lower(tool.Name)] then
+                    for _, attribute in ipairs({ "MaxAmmo", "CurrentAmmo" }) do
+                        if tool:GetAttribute(attribute) ~= nil then
+                            tool:SetAttribute(attribute, setting("gun_amount", 9999))
+                        end
+                    end
+                end
+            end)
+            if not ok then warn("[Gun] " .. tool.Name .. ": " .. tostring(err)) end
         end
-
-        -- A GC scan is slow, so scan only when the carried guns change.
-        if scannedFor ~= names or rescan then
-            local ok, result = pcall(getgc, GUN_KEYS)
-            cache = ok and result or nil
-            scannedFor, rescan, reported = names, false, nil
-            if not ok then warn("[Gun] GC scan failed: " .. tostring(result)) end
-        end
-        local found = cache and #cache or 0
-        if found > 0 then
-            local ok, err = pcall(applygc, cache, wanted)
-            if not ok then warn("[Gun] GC write failed: " .. tostring(err)) end
-        end
-
-        local summary = string.format("[Gun] %s: attributes=%d gcEntries=%d", names, fromAttributes, found)
-        if summary ~= reported then
-            print(summary)
+        table.sort(names)
+        local summary = table.concat(names, ", ")
+        if summary ~= "" and summary ~= reported then
+            print("[Gun] weapons with a FireRate attribute: " .. summary)
             reported = summary
         end
     end
 
-    local angle, lastFrame, spinFailed = 0, tick(), false
+    local angle, lastFrame, lastApply, spinFailed = 0, tick(), 0, false
 
     local function spin(root, humanoid, dt)
         local ok, sitting = pcall(function() return humanoid.Sit end)
@@ -527,7 +547,7 @@ do
 
         if setting("spin_on", false) and not spinFailed then spin(root, humanoid, dt) end
 
-        if now - lastApply >= 1 then
+        if now - lastApply >= 0.3 then
             lastApply = now
             applyGunMods(character)
         end
@@ -535,11 +555,248 @@ do
 
     sections[#sections + 1] = function(tab)
         local gun = tab:Section("Gun Mods", "Left")
+        gun:Toggle("gun_rate", "Custom fire rate", false)
+        gun:SliderInt("gun_delay", "Shot delay ms (lower = faster)", 1, 1000, 100)
+        gun:Toggle("gun_reload", "Custom reload time", false)
+        gun:SliderInt("gun_reloadms", "Reload time ms (M9 / Taser)", 10, 5000, 10)
+        gun:Toggle("gun_shotgun", "Shotgun full auto", false)
+        gun:Toggle("gun_m9", "M9 full auto", false)
         gun:Toggle("gun_ammo", "Custom ammo", false)
         gun:SliderInt("gun_amount", "Ammo amount", 1, 9999, 9999)
-        gun:Toggle("gun_rate", "Custom fire speed", false)
-        gun:SliderInt("gun_delay", "Shot delay ms (lower = faster)", 1, 1000, 30)
-        gun:Button("Rescan weapon", function() rescan = true end)
+    end
+end
+
+-- Auto handcuff, ported from the owner-supplied "Check It v2" script
+do
+    local Players = game:GetService("Players")
+    local LocalPlayer = Players.LocalPlayer
+
+    local run = {}
+    _G.PrisonLifeArrest = run
+
+    local ALL = "All Targets"
+    local target, startedAt, offsetX, offsetZ = nil, 0, 0, 0
+    local nextIndex, lastClick, lastWarning, lastDeath = 0, 0, 0, -10
+    local lastList, lastListAt = "", 0
+
+    -- Team name fragments. "inmate" is the assumed name of the prisoner team.
+    local TEAMS = {
+        Criminals = { "criminal" },
+        Prisoners = { "inmate", "prisoner" },
+        Police = { "guard", "police" },
+    }
+    local TEAM_CHOICES = { "Criminals", "Prisoners", "Police" }
+
+    local function teamChoice(player)
+        local teamName = player.Team and string.lower(player.Team.Name) or ""
+        for choice, fragments in pairs(TEAMS) do
+            for _, fragment in ipairs(fragments) do
+                if string.find(teamName, fragment) then return choice end
+            end
+        end
+        return nil
+    end
+
+    local function selected(id, choice)
+        return choice ~= nil and (UI.GetValue(id) or {})[choice] == true
+    end
+
+    -- Prisoners count only while Hostile or Trespassing, as in the source script.
+    local function arrestable(player)
+        if player == LocalPlayer then return false end
+        local choice = teamChoice(player)
+        if not selected("cuffs_teams", choice) then return false end
+        if choice ~= "Prisoners" then return true end
+        local character = player.Character
+        return character ~= nil and (character:GetAttribute("Hostile") or character:GetAttribute("Trespassing")) and true or false
+    end
+
+    local function candidates()
+        local list = {}
+        for _, player in ipairs(Players:GetPlayers()) do
+            if arrestable(player) then list[#list + 1] = player end
+        end
+        return list
+    end
+
+    local raging = false -- which mode the current target belongs to
+
+    local function hasForceField(character)
+        for _, child in ipairs(character:GetChildren()) do
+            if child.ClassName == "ForceField" then return true end
+        end
+        return false
+    end
+
+    -- Car layout from the in-game dump: seats live under workspace.CarContainer.
+    local SEAT_RADIUS = 3 -- studs from a car seat that counts as sitting in it
+    local carSeats, carSeatsAt = {}, -10
+
+    local function inCar(character, humanoid)
+        local root = character:FindFirstChild("HumanoidRootPart")
+        if not root then return false end
+        if tick() - carSeatsAt >= 2 then -- the list is rebuilt rarely; positions are read live
+            carSeats, carSeatsAt = {}, tick()
+            local container = workspace:FindFirstChild("CarContainer")
+            if container then
+                for _, item in ipairs(container:GetDescendants()) do
+                    if item.ClassName == "VehicleSeat" or item.ClassName == "Seat" then
+                        carSeats[#carSeats + 1] = item
+                    end
+                end
+            end
+        end
+        local position = root.Position
+        for _, seat in ipairs(carSeats) do
+            if seat.Parent and (seat.Position - position).Magnitude <= SEAT_RADIUS then return true end
+        end
+        return false
+    end
+
+    -- Returns whether to attack, and whether the player was only skipped for now.
+    local function rageTarget(player)
+        if player == LocalPlayer then return false end
+        local character = player.Character
+        local humanoid = character and character:FindFirstChild("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then return false end
+        if not selected("rage_teams", teamChoice(player)) then return false end
+        if not UI.GetValue("rage_forcefield") and hasForceField(character) then return false, true end
+        if not UI.GetValue("rage_cars") and inCar(character, humanoid) then return false, true end
+        return true
+    end
+
+    local function turnOff(reason)
+        target = nil
+        UI.SetValue("cuffs_on", false)
+        UI.SetValue("rage_on", false)
+        notify(reason, raging and "Rage" or "Auto Arrest", 3)
+    end
+
+    local function refreshList()
+        local names = { ALL }
+        for _, player in ipairs(candidates()) do names[#names + 1] = player.Name end
+        local key = table.concat(names, "|")
+        if key ~= lastList then
+            lastList = key
+            UI.SetList("cuffs_target", names, ALL)
+        end
+    end
+
+    -- One step. It never yields, so it is safe to run inside pcall.
+    local function step()
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChild("Humanoid")
+        if humanoid and humanoid.Health <= 0 then lastDeath = tick() end
+
+        local rage = UI.GetValue("rage_on") == true
+        if rage ~= raging then
+            raging, target = rage, nil
+            if rage then
+                UI.SetValue("cuffs_on", false) -- only one of the two can drive your character
+                notify("Rage enabled", "Rage", 3)
+            end
+        end
+        if not rage and not UI.GetValue("cuffs_on") then target = nil return end
+        if tick() - lastDeath < 5 then return turnOff("Wait 5 seconds after dying") end
+
+        if not rage then
+            local team = LocalPlayer.Team
+            local teamName = team and string.lower(team.Name) or ""
+            if not (string.find(teamName, "guard") or string.find(teamName, "police")) then
+                return turnOff("You are not on the Guards team")
+            end
+        end
+
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        -- Arrest needs the cuffs in hand; rage uses whatever you are holding.
+        if not rage and not character:FindFirstChild("Cuffs") and not character:FindFirstChild("Handcuffs") then
+            target = nil
+            if tick() - lastWarning > 4 then
+                lastWarning = tick()
+                notify("Hold the handcuffs", "Auto Arrest", 3)
+            end
+            return
+        end
+
+        if target then
+            if not rage and target.Parent and not arrestable(target) then
+                notify("Arrested " .. target.Name, "Auto Arrest", 3)
+                target = nil
+            elseif not target.Parent or tick() - startedAt > 5.5 or (rage and not rageTarget(target)) then
+                target = nil
+            end
+        end
+
+        if not target then
+            local wanted = UI.GetValue("cuffs_target") or ALL
+            local list = {}
+            if rage then
+                local waiting = false
+                for _, player in ipairs(Players:GetPlayers()) do
+                    local attack, skipped = rageTarget(player)
+                    if attack then list[#list + 1] = player end
+                    waiting = waiting or skipped == true
+                end
+                -- Everyone left is protected or driving: stay on and check again.
+                if #list == 0 and waiting then return end
+            else
+                for _, player in ipairs(candidates()) do
+                    if wanted == ALL or player.Name == wanted then list[#list + 1] = player end
+                end
+            end
+            if #list == 0 then return turnOff("No targets") end
+            nextIndex = nextIndex % #list + 1 -- rotate, so one stuck target does not block the rest
+            target, startedAt = list[nextIndex], tick()
+            local angle, distance = math.random() * 2 * math.pi, 2.5 + math.random() * 1.5
+            offsetX, offsetZ = math.cos(angle) * distance, math.sin(angle) * distance
+            notify((rage and "Targeting " or "Arresting ") .. target.Name, rage and "Rage" or "Auto Arrest", 2)
+        end
+
+        local theirRoot = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+        if not theirRoot then target = nil return end
+        local p = theirRoot.Position
+        root.Position = Vector3.new(p.X + offsetX, p.Y, p.Z + offsetZ)
+        pcall(function() workspace.CurrentCamera.lookAt(root.Position, p) end)
+
+        -- No clicking while the menu is open, or the click would land on the menu.
+        if tick() - lastClick > 0.15 and isrbxactive() and not UI.IsOpen() then
+            lastClick = tick()
+            mouse1click()
+        end
+    end
+
+    task.spawn(function()
+        while _G.PrisonLifeArrest == run do
+            local ok, err = pcall(step)
+            if ok and tick() - lastListAt >= 1 then
+                lastListAt = tick()
+                ok, err = pcall(refreshList)
+            end
+            if not ok then
+                warn("[Arrest] " .. tostring(err))
+                UI.SetValue("cuffs_on", false)
+                UI.SetValue("rage_on", false)
+                task.wait(1)
+            end
+            local busy = UI.GetValue("cuffs_on") or UI.GetValue("rage_on")
+            task.wait(busy and 0 or 0.1)
+        end
+    end)
+
+    sections[#sections + 1] = function(tab)
+        local section = tab:Section("Auto Arrest", "Left")
+        section:Toggle("cuffs_on", "Auto handcuff", false)
+        section:MultiDropdown("cuffs_teams", "Teams to arrest", TEAM_CHOICES, { "Criminals", "Prisoners" })
+        section:Dropdown("cuffs_target", "Arrest target", { ALL })
+        section:Text("Hold the handcuffs, then close the menu")
+
+        local rage = tab:Section("Rage", "Right")
+        rage:Toggle("rage_on", "Rage", false)
+        rage:MultiDropdown("rage_teams", "Teams to target", TEAM_CHOICES, { "Criminals" })
+        rage:Toggle("rage_forcefield", "Include force field players", false)
+        rage:Toggle("rage_cars", "Include players in cars", false)
+        rage:Text("Hold a weapon, then close the menu")
     end
 end
 
@@ -596,11 +853,13 @@ do
         return best
     end
 
+    local angularSupported = true -- some Matcha builds reject AssemblyAngularVelocity
+
     local function push(part, velocity)
-        pcall(function()
-            part.AssemblyLinearVelocity = velocity
-            part.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-        end)
+        pcall(function() part.AssemblyLinearVelocity = velocity end)
+        if angularSupported then
+            angularSupported = pcall(function() part.AssemblyAngularVelocity = Vector3.new(0, 0, 0) end)
+        end
     end
 
     local function applyVelocity(velocity)
@@ -700,6 +959,7 @@ do
         keys.down = section:Keybind("fly_down", 0x51, "Fly down")       -- Q
         section:SliderInt("fly_speed", "Speed", 10, 1000, 600)
         section:Toggle("fly_follow", "Camera follows car", true)
+        section:Button("Flip upright", function() if _G.PrisonLifeFlip then _G.PrisonLifeFlip() end end)
         section:Text("WASD to move")
 
         local shield = tab:Section("Anti Riot Shield", "Right")
@@ -711,6 +971,88 @@ sections[#sections + 1] = function(tab)
     local spinSection = tab:Section("Spinbot", "Right")
     spinSection:Toggle("spin_on", "Enabled", false)
     spinSection:SliderInt("spin_speed", "Degrees per second", 90, 2000, 720)
+end
+
+-- Return after death
+do
+    local Players = game:GetService("Players")
+    local LocalPlayer = Players.LocalPlayer
+
+    local run = {}
+    _G.PrisonLifeReturn = run
+
+    local lastPosition, deathPosition, aliveKey = nil, nil, nil
+    local dead, returnAt, wasDown, requested = false, nil, false, false
+    local keybind
+
+    local function teleportBack(root)
+        local target = Vector3.new(deathPosition.X, deathPosition.Y + 2, deathPosition.Z)
+        local look = root.CFrame.LookVector
+        root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        root.CFrame = CFrame.lookAt(target, Vector3.new(target.X + look.X, target.Y, target.Z + look.Z))
+    end
+
+    local function markDeath()
+        if dead or not lastPosition then return end
+        dead, deathPosition, returnAt = true, lastPosition, nil
+        print("[Return] death position saved")
+    end
+
+    -- One pass. It never yields, so it is safe inside pcall.
+    local function step()
+        local down = keybind ~= nil and keybind:IsEnabled() == true
+        if down and not wasDown then requested = true end
+        wasDown = down
+
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid = character and character:FindFirstChild("Humanoid")
+        if not root or not humanoid then return end
+        local key = character.Address or character
+
+        if humanoid.Health <= 0 then return markDeath() end
+
+        if key ~= aliveKey then -- a new character has spawned
+            if aliveKey ~= nil then
+                markDeath() -- covers a death that happened between two passes
+                if dead and UI.GetValue("return_auto") then returnAt = tick() + 1.5 end
+            end
+            aliveKey, dead = key, false
+        end
+
+        if returnAt and tick() >= returnAt then
+            returnAt, requested = nil, true
+        end
+        if requested then
+            requested = false
+            if deathPosition then
+                teleportBack(root)
+                notify("Returned to where you died", "Return", 3)
+            else
+                notify("No death recorded yet", "Return", 3)
+            end
+        end
+        if not returnAt then lastPosition = root.Position end
+    end
+
+    task.spawn(function()
+        while _G.PrisonLifeReturn == run do
+            local ok, err = pcall(step)
+            if not ok then
+                warn("[Return] " .. tostring(err))
+                requested, returnAt = false, nil
+                task.wait(1)
+            end
+            task.wait(0.1)
+        end
+    end)
+
+    sections[#sections + 1] = function(tab)
+        local section = tab:Section("Return After Death", "Left")
+        section:Toggle("return_auto", "Return automatically", false)
+        section:Button("Return to death spot", function() requested = true end)
+        keybind = section:Keybind("return_key", 0x42, "Return to death spot") -- B
+    end
 end
 
 UI.AddTab("Prison Life", function(tab)
